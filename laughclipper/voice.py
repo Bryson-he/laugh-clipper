@@ -20,6 +20,16 @@ HYPE_PHRASES = ("no way", "oh my god", "let's go")       # count as a moment, li
 RATE = 16000                                    # the model's sample rate (the mic is read at 48 kHz)
 MIN_CONF = 0.75     # hype phrases: how sure the model must be of every word. A restricted grammar makes it
                     # squeeze ordinary chatter into the nearest phrase, and those guesses come out less sure.
+# "Don't clip" used to count the moment the model's running guess contained it. But with so few phrases to choose
+# from, laughing and chatter flicker through "don't clip" for a quarter of a second or so before the model
+# changes its mind: on the sound of 60 real clips that cancelled 24 of 189 popups nobody had spoken to
+# (measured 12 Dec 2026). Waiting for the model to settle on it cancelled none of them, and still heard a spoken
+# "don't clip" as often. So it counts when the finished phrase has it (and the model is reasonably sure of it)…
+CANCEL_CONF = 0.4
+# …or, when the room never goes quiet enough for the model to finish, once the guess has held this long. The
+# false guesses lasted 0.7 s at most.
+CANCEL_HOLD = 1.0
+CHUNK_SECONDS = 0.05                            # what feed() is given at a time
 
 
 def model_path():
@@ -62,6 +72,20 @@ def grammar(cancel, hype):
     return phrases + ["[unk]"]
 
 
+def cancel_confidence(result):
+    """How sure the model is of a "don't clip" in a final result: the least sure word of the phrase (the best
+    one, if it was said twice). 0 when the phrase isn't there word for word."""
+    words = result.get("result") or []
+    said = [str(w.get("word", "")) for w in words]
+    best = 0.0
+    for phrase in CANCEL_PHRASES:
+        want = phrase.split()
+        for i in range(len(said) - len(want) + 1):
+            if said[i:i + len(want)] == want:
+                best = max(best, min(float(w.get("conf", 0)) for w in words[i:i + len(want)]))
+    return best
+
+
 def confidence(result):
     """The least sure word of a final result (0 when there are no words)."""
     words = result.get("result") or []
@@ -89,6 +113,7 @@ class VoiceCommands(QObject):
         self.generation = 0       # bumped by start(), so the audio thread makes a fresh recognizer
         self._rec = None
         self._rec_key = None      # (generation, grammar) the recognizer was made for
+        self._held = 0.0          # how long the running guess has had "don't clip" in it
 
     def load(self):
         """Load the model in the background (about a second). Safe to call again."""
@@ -116,6 +141,12 @@ class VoiceCommands(QObject):
 
     def stop(self):
         self.active = False
+        self._held = 0.0
+
+    def hearing_cancel(self):
+        """The model thinks it may be hearing "don't clip" right now, but hasn't settled on it. An auto-save
+        that comes due in that moment waits for the answer (it takes a second at most)."""
+        return self.active and self._held > 0
 
     def feed(self, chunk48, gated=False):
         """One 50 ms chunk of mic audio (48 kHz float). Runs on the mic's audio thread.
@@ -132,16 +163,32 @@ class VoiceCommands(QObject):
                 self._rec = vosk.KaldiRecognizer(self.model, RATE, json.dumps(words))
                 self._rec.SetWords(True)
                 self._rec_key = key
+                self._held = 0.0
             done = self._rec.AcceptWaveform(to_pcm16(chunk48))
             result = json.loads(self._rec.Result() if done else self._rec.PartialResult())
             text = result.get("text" if done else "partial", "")
             kind = phrase_kind(text)
             if kind == "cancel" and cancel:
-                # partial results are fine here: the grammar is tiny while a popup is up, and it should be quick
-                self.active = False
-                log.info('voice: heard "%s"', text)
-                self.heard.emit(kind, text)
-            elif kind in ("clip", "hype") and hype and done:
+                if done:
+                    sure = cancel_confidence(result)
+                    heard = sure >= CANCEL_CONF
+                    if not heard:
+                        log.info('voice: ignored "%s" (only %.2f sure)', text, sure)
+                else:
+                    self._held += CHUNK_SECONDS
+                    heard = self._held >= CANCEL_HOLD
+                if heard:
+                    self.active = False
+                    self._held = 0.0
+                    log.info('voice: heard "%s"', text)
+                    self.heard.emit(kind, text)
+                elif done:
+                    self._held = 0.0
+                return
+            if self._held and cancel:
+                log.info("voice: thought it heard \"don't clip\" for %.2f s, then didn't", self._held)
+            self._held = 0.0
+            if kind in ("clip", "hype") and hype and done:
                 conf = confidence(result)
                 if conf >= MIN_CONF:
                     log.info('voice: heard "%s" (%.2f)', text, conf)
@@ -152,3 +199,4 @@ class VoiceCommands(QObject):
             log.warning("Voice command error: %s %s", type(e).__name__, e)
             self.active = False
             self._rec = None
+            self._held = 0.0

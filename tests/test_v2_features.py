@@ -124,7 +124,8 @@ def test_voice_cancels_the_popup(ctrl, pc, qapp):
     pc.wait(10)
     ctrl.on_tick()
     flush(qapp)
-    assert SENT == [] and ctrl.history == []                  # nothing was clipped
+    assert SENT == []                                         # nothing was clipped…
+    assert [e["status"] for e in ctrl.history] == ["cancelled"]   # …and History says why
 
 
 def test_too_late_once_the_clip_is_sent(ctrl, qapp):

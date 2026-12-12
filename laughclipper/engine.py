@@ -292,6 +292,8 @@ class Engine(QObject):
         self.broken = {}     # key -> when (time.time()) it started failing; gone again once it works
         self.gated = False   # True while waiting for a game: keep recording, but don't classify
         self.voice = None    # voice.VoiceCommands, fed the mic's audio
+        self.discord = None  # discord.Discord: who is talking in voice chat
+        self.left_out = {}   # key -> (when, who): a laugh that didn't count because of who was talking
 
     # ----- sources -----
     def wanted(self):
@@ -385,6 +387,23 @@ class Engine(QObject):
     def max_level(self):
         vals = [v for k, v in list(self.levels.items()) if k in self.threads and isinstance(v, float)]
         return max(vals, default=0.0)
+
+    def without_muted(self, key, sound, strength, now=None):
+        """Voice chat is one mixed stream, so a laugh there could be anyone's. If Discord says the only people
+        making a sound were ones you've switched off, it doesn't count (strength 0)."""
+        if strength < KEEP_RATIO or self.discord is None or not S["discord_on"]:
+            return strength
+        from . import discord
+        if discord.source_key() != key:
+            return strength
+        who = self.discord.only_muted(now=now)
+        if not who:
+            return strength
+        now = now or time.time()
+        if strength >= 1 and now - self.left_out.get(key, (0.0, ""))[0] > 5:
+            log.info("[%s] %s left out: only %s was talking", short_name(key[1]), sound, who)
+        self.left_out[key] = (now, who)
+        return 0.0
 
     # ----- worker -----
     def _listen(self, key, stop):
@@ -483,6 +502,7 @@ class Engine(QObject):
                         if stop.is_set():
                             break
                         sound, score, strength = judge(scores, source)
+                        strength = self.without_muted(key, sound, strength)
                         self.levels[key] = strength * S["threshold"]    # meters show every sound against one tick
                         self.sound[key] = (sound, score)
                         self.scores[key] = scores

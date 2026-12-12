@@ -69,6 +69,14 @@ DEFAULTS = {
     "cooldown": 20,
     "silence_level": 0.0015,
     "group_laughs": False,     # your mic and another source laughing together triggers sooner and more easily
+    # Discord: leave some people's laughs out of voice chat
+    "discord_on": False,       # ask the Discord app who's talking
+    "discord_client_id": "",   # your own Discord application (Developer Portal)
+    "discord_secret": "",      # its client secret, encrypted for this Windows account (winutil.protect)
+    "discord_token": "",       # the sign-in Discord gave us, encrypted the same way
+    "discord_source": "",      # the output Discord plays on; "" = work it out (discord.source_key)
+    "discord_muted": {},       # user id -> name: people whose laughs don't count
+    "discord_known": {},       # user id -> name: people from recent calls, so they can be switched off any time
     # app
     "setup_done": False,       # the first-run setup guide has been seen
     "last_seen_version": "",   # "What's new" was shown for this version ("" = not since it existed)
@@ -143,6 +151,12 @@ def load():
         from .voice import CLIP_PHRASES, HYPE_PHRASES
         off = S["phrases_off"] if isinstance(S["phrases_off"], list) else []
         S["phrases_off"] = [p for p in CLIP_PHRASES + HYPE_PHRASES if p in off]
+        for key in ("discord_client_id", "discord_secret", "discord_token", "discord_source"):
+            if not isinstance(S[key], str):
+                S[key] = ""
+        for key in ("discord_muted", "discord_known"):
+            people = S[key] if isinstance(S[key], dict) else {}
+            S[key] = {str(k): str(v) for k, v in people.items() if str(k).isdigit()}
         if S["pad_mode"] not in ("popup", "always"):
             S["pad_mode"] = DEFAULTS["pad_mode"]
         if path != SETTINGS_PATH:

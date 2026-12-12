@@ -1,5 +1,6 @@
 """The settings window, laid out like macOS System Settings."""
 
+import time
 from datetime import date, datetime
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
                                QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import clips, config, gamepad, medal, sounds, winutil
+from . import clips, config, discord, gamepad, medal, sounds, winutil
 from .config import DEFAULTS, S, clean_games, hotkey_label
 from .engine import SOUNDS, short_name, sound_level, sound_names
 from .theme import T
@@ -27,7 +28,8 @@ PAGES = [                       # (title, Segoe Fluent icon, tile colour); Ctrl+
     ("Notification", "\uea8f", "#ff3b30"),
     ("History", "\ue81c", "#ff9500"),
 ]
-HISTORY_FILTERS = ["All", "Saved", "Didn't save", "Not funny"]
+HISTORY_FILTERS = ["All", "Saved", "Didn't save", "Skipped"]
+SKIPPED = ("not_funny", "cancelled")               # you said no: the 👎, or "don't clip"
 KEPT = ("saved", "unchecked", "bookmarked")       # history statuses that count as a clip you have
 
 
@@ -620,7 +622,86 @@ class SettingsWindow(QWidget):
                    "you want, like Game and Voice Chat, and leave Browser, Music and the Monitor/Stream "
                    "mixes off.")
         self.out_group.add(Row("Looking for audio devices…"))
+
+        g = p.section("Discord", footer="Voice chat is one mixed sound, so Laugh Clipper asks the Discord app who "
+                                        "is talking. A laugh is left out when the only people making a sound "
+                                        "are ones you've switched off. If someone else is talking over them, "
+                                        "it still counts.")
+        setup = QPushButton("Set Up…")
+        setup.setObjectName("small")
+        setup.clicked.connect(self.show_discord_setup)
+        self.discord_row = g.add(Row("Choose whose laughs count", "", setup, self.switch("discord_on")))
+        self.discord_popup = PopupButton()
+        self.discord_popup.activated.connect(self.discord_source_chosen)
+        self.discord_source_row = g.add(Row("Discord plays on", None, self.discord_popup))
+        self.people_group = p.section("People")
+        self.people_rows = {}
+        self.people_shown = None
+        self.discord_setup = None
+        self.update_discord()
         return p.finish()
+
+    # ---------------------------------------------------------- Discord
+    def show_discord_setup(self):
+        from .discord_setup import DiscordSetup
+        if self.discord_setup is None:
+            self.discord_setup = DiscordSetup(self.ctrl, self)
+        self.discord_setup.refresh()
+        self.discord_setup.open()
+
+    def discord_source_chosen(self, i):
+        outs = S["outputs"] or []
+        self.ctrl.set("discord_source", "" if i <= 0 or i > len(outs) else outs[i - 1])
+
+    def update_discord(self):
+        """The Discord rows on the Audio page: connection status, which output it plays on, and a switch for
+        each person (rebuilt only when the list of people changes)."""
+        d = self.ctrl.discord
+        on = S["discord_on"]
+        self.discord_row.set_sub(d.status_text() if on else
+                                 "Leave some people's laughs out of voice chat. Needs the Discord desktop app.")
+        outs = S["outputs"] or []
+        auto = discord.source_key()
+        self.discord_popup.blockSignals(True)
+        self.discord_popup.clear()
+        self.discord_popup.addItems([f"Automatic ({short_name(auto[1])})" if auto else "Automatic"]
+                                    + [short_name(n) for n in outs])
+        self.discord_popup.setCurrentIndex(outs.index(S["discord_source"]) + 1 if S["discord_source"] in outs
+                                           else 0)
+        self.discord_popup.blockSignals(False)
+        self.discord_source_row.setEnabled(on)
+        self.discord_source_row.set_sub(None if auto or not on else
+                                        "Choose the output your Discord voice chat plays on.")
+        people = discord.roster(d) if on else []
+        shown = [(u, n) for u, n, _ in people]
+        if shown != self.people_shown:
+            self.people_shown = shown
+            self.people_group.clear()
+            self.people_rows = {}
+            for uid, name, _ in people:
+                sw = Switch(uid not in S["discord_muted"])
+                sw.setAccessibleName(f"Count {name}'s laughs")
+                sw.toggled.connect(lambda v, uid=uid, name=name: self.ctrl.discord_mute(uid, name, not v))
+                self.people_rows[uid] = (self.people_group.add(Row(name, "", sw)), sw)
+            if not people:
+                self.people_group.add(Row("Nobody yet" if on else "Off",
+                                          "People show up here when you're in a voice channel with them."
+                                          if on else "Turn on the switch above to choose whose laughs count."))
+            self.people_group.update()
+            if self.built:
+                self.tab_only()
+        for uid, (row, sw) in self.people_rows.items():
+            sw.set_silent(uid not in S["discord_muted"])
+        self.update_people()
+
+    def update_people(self):
+        """Who is talking right now (refreshed with the meters)."""
+        d = self.ctrl.discord
+        for uid, (row, _) in self.people_rows.items():
+            off = uid in S["discord_muted"]
+            where = ("Talking" if uid in d.speaking else "In your voice channel") if uid in d.people else \
+                "Not in your voice channel"
+            row.set_sub(f"{where}  ·  laughs don't count" if off else where)
 
     def page_notification(self):
         p = Page("Notification")
@@ -1034,7 +1115,7 @@ class SettingsWindow(QWidget):
         show = self.history_filter.index
         items = [it for it in reversed(self.ctrl.history)
                  if show == 0 or (show == 1 and it.get("status") in KEPT)
-                 or (show == 2 and it.get("status") == "failed") or (show == 3 and it.get("status") == "not_funny")]
+                 or (show == 2 and it.get("status") == "failed") or (show == 3 and it.get("status") in SKIPPED)]
         items = items[:100]
         if not items:
             g = Group()
@@ -1065,14 +1146,19 @@ class SettingsWindow(QWidget):
         title = f"{name}  ·  {it['game']}" if it.get("game") else name
         score = it.get("score") or 0
         status = it.get("status")
-        sub = "  ·  ".join(x for x in (clock(it["time"]), it.get("source", ""),
+        source = it.get("source", "")
+        if it.get("who"):
+            source = f"{it['who']} on {source}" if source else it["who"]
+        sub = "  ·  ".join(x for x in (clock(it["time"]), source,
                                        f"{it['length']} s clip" if it.get("length") else "",
                                        f"score {score:.2f}" if score else "",
-                                       "auto-saved" if it.get("auto") else "")
+                                       "auto-saved" if it.get("auto") and status in KEPT else "",
+                                       "you said \u201cdon\u2019t clip\u201d" if status == "cancelled" else "")
                            if x)
         pill = {"saved": StatusPill("Saved", "green"), "failed": StatusPill("Didn't save", "orange"),
                 "bookmarked": StatusPill("Bookmarked", "accent"),
-                "not_funny": StatusPill("Not funny", "secondary")}.get(status, StatusPill("Not checked", "secondary"))
+                "not_funny": StatusPill("Not funny", "secondary"),
+                "cancelled": StatusPill("Cancelled", "secondary")}.get(status, StatusPill("Not checked", "secondary"))
         right = [pill]
         has_file = status == "saved" and it.get("file") and Path(it["file"]).exists()
         if has_file:
@@ -1252,7 +1338,12 @@ class SettingsWindow(QWidget):
             key = ("out", name)
             meter.set(self.display_level(key), thr, self.display_volume(key))
             h = self.hearing(key)
+            when, who = self.ctrl.engine.left_out.get(key, (0.0, ""))
+            if h and who and time.time() - when < 3:
+                h = f"{h}  ·  not counting {who}"
             row.set_sub(h if h else (name if connected else "Not connected"))
+        if self.people_rows:
+            self.update_people()
         live = list(self.ctrl.engine.threads)
         levels = {k: v for k, v in ((k, self.display_level(k)) for k in live) if v is not None}
         self.live_meter.set(max(levels.values(), default=0.0), thr,
@@ -1399,6 +1490,8 @@ class SettingsWindow(QWidget):
             self.update_voice_row()
         if key == "pad_button":
             self.update_pad_rows()
+        if key in ("discord", "discord_on", "discord_muted", "discord_source", "outputs"):
+            self.update_discord()
         if key in ("min_laugh", "pause_tolerance", "cooldown"):
             self.update_timing_row()
         if key == "pad_mode":

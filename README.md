@@ -110,13 +110,24 @@ them in, and it warns you if they don't match.
 Turn on **Detection → Group laughs** and when you and your friends (or the game) crack up at the same time, it
 triggers sooner and at a lower level than a laugh on its own. A whole lobby losing it is almost always worth a clip.
 
+### 🎙️ Choose whose laughs count in Discord
+
+Got a friend who laughs at everything? Connect Laugh Clipper to the Discord app (**Audio → Discord → Set Up…**) and
+everyone in your voice channel gets a switch. Turn someone off and their laughs stop triggering clips, unless
+someone you've left on is laughing too. History also shows who was talking for each voice chat clip.
+
+Discord only shares who's talking with an application you own, so setup has you create a free one in Discord's
+Developer Portal and paste in its ID and secret. It takes a couple of minutes, your sign-in is stored encrypted on
+your PC, and who is talking never leaves it.
+
 ### 🗣️ Voice commands
 
 - **"Clip that"** saves a clip straight away. Shout **"no way"**, **"oh my god"** or **"let's go"** and it counts as
   a moment, just like a laugh. Turn on **Shortcuts → Clip with hype phrases**, and switch off any phrase you don't
   want it to listen for.
 - **"Don't clip"** (or "cancel clip") while a popup is up calls it off, even during an auto-save countdown. Turn on
-  **Shortcuts → Cancel with your voice**.
+  **Shortcuts → Cancel with your voice**. It waits a moment to be sure that's what you said, so laughing can't
+  cancel a clip by accident.
 
 Speech recognition runs offline on your PC with [Vosk](https://alphacephei.com/vosk/) and only listens for those few
 phrases. Hype phrases need to be said on their own, so "no wait, come back" doesn't set it off.

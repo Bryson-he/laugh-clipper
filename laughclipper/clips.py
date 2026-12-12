@@ -164,6 +164,8 @@ def new_entry(moment, status, path=""):
         "auto": bool(moment.get("auto")),
         "length": int(moment.get("length") or 0),     # clip length used (s), 0 = unknown
         "status": status,   # "saved" | "failed" | "unchecked" (no folder to check) | "bookmarked" | "not_funny"
+                            # | "cancelled" (you said "don't clip")
         "file": path,
         "why": moment.get("why", ""),      # for "failed": "admin" when the game ran as administrator
+        "who": moment.get("who", ""),      # who was talking in Discord, when that's connected ("Sam + Alex")
     }

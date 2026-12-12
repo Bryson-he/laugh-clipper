@@ -231,6 +231,12 @@ def open_file(path):
         os.startfile(os.path.normpath(path))
 
 
+def open_url(url):
+    """Open a web page in the default browser."""
+    import webbrowser
+    webbrowser.open(url)
+
+
 def reveal(path):
     """Open Explorer with the file selected."""
     if IS_WIN:
@@ -479,3 +485,63 @@ def apply_mica(hwnd, dark):
         return dwm.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(ctypes.c_int(2)), 4) == 0        # backdrop: Mica
     except OSError:
         return False
+
+
+# ---------------------------------------------------------------- secrets and pipes (Discord)
+class _BLOB(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _crypt(data, protect):
+    """CryptProtectData / CryptUnprotectData: encrypted with a key only this Windows account has."""
+    crypt32, k32 = ctypes.WinDLL("crypt32", use_last_error=True), ctypes.WinDLL("kernel32")
+    k32.LocalFree.argtypes = [ctypes.c_void_p]
+    buf = ctypes.create_string_buffer(data, len(data))
+    src, out = _BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), _BLOB()
+    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    fn.argtypes = [ctypes.POINTER(_BLOB), ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                   ctypes.c_uint32, ctypes.POINTER(_BLOB)]
+    if not fn(ctypes.byref(src), None, None, None, None, 0x1, ctypes.byref(out)):      # 0x1 = never show UI
+        raise OSError(ctypes.get_last_error(), "couldn't protect the data" if protect else "couldn't read it")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        k32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
+
+
+def protect(text):
+    """A secret as text that's safe to keep in the settings file: only this Windows account can read it back."""
+    import base64
+    if not text:
+        return ""
+    raw = text.encode("utf-8")
+    try:
+        return "dp:" + base64.b64encode(_crypt(raw, True) if IS_WIN else raw).decode("ascii")
+    except OSError as e:
+        log.warning("Couldn't protect a secret: %s", e)
+        return ""
+
+
+def unprotect(stored):
+    """The secret back from protect(); "" if it can't be read (another PC or account, or damaged)."""
+    import base64
+    if not isinstance(stored, str) or not stored.startswith("dp:"):
+        return ""
+    try:
+        raw = base64.b64decode(stored[3:])
+        return (_crypt(raw, False) if IS_WIN else raw).decode("utf-8")
+    except (OSError, ValueError) as e:
+        log.warning("Couldn't read a saved secret: %s", e)
+        return ""
+
+
+def pipe_waiting(file):
+    """How many bytes are waiting in a named pipe opened with open(), without blocking."""
+    import msvcrt
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.PeekNamedPipe.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+                                  ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    waiting = ctypes.c_uint32(0)
+    if not k32.PeekNamedPipe(msvcrt.get_osfhandle(file.fileno()), None, 0, None, ctypes.byref(waiting), None):
+        raise OSError(ctypes.get_last_error(), "the pipe closed")
+    return waiting.value

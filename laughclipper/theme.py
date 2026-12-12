@@ -105,10 +105,10 @@ class Theme(QObject):
         QPushButton {{ background: {c('control')}; color: {c('text')}; border: 2px solid transparent;
                        border-radius: 7px; padding: 3px 12px; min-height: 18px; }}
         QPushButton:focus {{ border-color: {c('text')}; }}
-        QLineEdit#search {{ background: {c('field')}; color: {c('text')}; border: 2px solid transparent;
+        QLineEdit#search, QLineEdit#field {{ background: {c('field')}; color: {c('text')}; border: 2px solid transparent;
                             border-radius: 8px; padding: 3px 8px; min-height: 20px;
                             selection-background-color: {c('accent')}; selection-color: white; }}
-        QLineEdit#search:focus {{ border-color: {c('accent')}; }}
+        QLineEdit#search:focus, QLineEdit#field:focus {{ border-color: {c('accent')}; }}
         QPushButton:hover {{ background: {c('control_hover')}; }}
         QPushButton:pressed {{ background: {c('control_press')}; padding: 4px 12px 2px 12px; }}
         QPushButton:disabled {{ color: {c('tertiary')}; }}

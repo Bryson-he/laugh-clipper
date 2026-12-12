@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QPainter, QPix
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
-from . import clips, config, gamepad, medal, sounds, voice, winutil
+from . import clips, config, discord, gamepad, medal, sounds, voice, winutil
 from .config import S, hotkey_label
 from .engine import SOUNDS, Engine, short_name, sound_level
 from .theme import T
@@ -27,6 +27,7 @@ SERVER_NAME = "LaughClipper-single-instance"
 MUTEX_NAME = "LaughClipperRunning"
 GAME_GRACE = 5               # keep listening this many seconds after you alt-tab out of a game
 PRE_ROLL = 10                # seconds before a laugh worth keeping in the clip (whatever was funny)
+CANCEL_WAIT = 1.5            # an auto-save that comes due mid-"don't clip" waits this long at most for the answer
 
 
 def badged(pix, state):
@@ -174,6 +175,9 @@ class Controller(QObject):
         if S["voice_cancel"] or S["hype_phrases"]:
             self.voice.load()
         self._hotkey_recorded.connect(self.apply_recorded)
+        self.discord = discord.Discord()
+        self.discord.changed.connect(self.on_discord)
+        self.engine.discord = self.discord
         self.pads = gamepad.Pads()
         self.pads.pressed.connect(self.on_pad)
         self.pad_capture = False       # waiting for you to press the button to use
@@ -214,6 +218,7 @@ class Controller(QObject):
         self.health_timer.start()
         self.update_timer.start()
         self.update_pads()
+        self.discord.sync()
         if S["check_updates"]:
             QTimer.singleShot(5000, lambda: self.check_updates(False))
 
@@ -238,6 +243,34 @@ class Controller(QObject):
             self.voice.load()
         if key == "pad_button":
             self.update_pads()
+        if key == "discord_on":
+            self.discord.sync()
+
+    # ----- Discord -----
+    def on_discord(self):
+        """The Discord connection, your voice channel or the people in it changed (or it has a new sign-in to
+        keep)."""
+        self.save_timer.start()
+        self.changed.emit("discord")
+
+    def discord_app(self, client_id, secret):
+        """The setup window's Connect: remember your Discord application and sign in with it. An empty secret
+        keeps the one already saved."""
+        S["discord_client_id"] = client_id.strip()
+        if secret.strip():
+            S["discord_secret"] = winutil.protect(secret.strip())
+        S["discord_token"] = ""                 # a sign-in belongs to the application it was made with
+        S["discord_on"] = True
+        config.save()
+        self.changed.emit("discord_on")
+        self.discord.connect_now()
+
+    def discord_mute(self, user_id, name, muted):
+        """Switch one person's laughs off (or back on)."""
+        people = {k: v for k, v in S["discord_muted"].items() if k != user_id}
+        if muted:
+            people[user_id] = name
+        self.set("discord_muted", people)
 
     # ----- keeping itself working -----
     def check_health(self):
@@ -297,7 +330,8 @@ class Controller(QObject):
                   for key, ok, text in self.health()]
         keep = ("auto_clip", "clip_delay", "max_wait", "confirm_clips", "game_only", "triggers", "threshold",
                 "sound_levels", "min_laugh", "pause_tolerance", "cooldown", "listen_mic", "group_laughs",
-                "voice_cancel", "hype_phrases", "smart_length", "bookmark_when_recording", "pad_mode")
+                "voice_cancel", "hype_phrases", "smart_length", "bookmark_when_recording", "pad_mode",
+                "discord_on")
         lines += ["", "Settings:"] + [f"  {k} = {S[k]}" for k in keep]
         lines.append(f"  sources = {[source_label(k) for k in self.engine.wanted()]}")
         kinds = {}
@@ -565,6 +599,8 @@ class Controller(QObject):
         self.moment = {"key": key, "sound": sound, "source": label, "game": self.game, "auto": S["auto_clip"],
                        "peak": self.engine.sound.get(key, (None, 0.0))[1],
                        "began": now - S["min_laugh"]}      # it had been going this long before it triggered
+        if S["discord_on"] and key == discord.source_key() and self.discord.status == "connected":
+            self.moment["who"] = self.discord.names(window=S["min_laugh"] + 1)     # who was talking, for History
         if not self.check_medal():
             log.info("not clipping: Medal isn't running")
             self.show_toast("nomedal", label, sound, title=title)
@@ -633,6 +669,10 @@ class Controller(QObject):
         if self.toast:
             self.toast.set_pending(remaining, laughing and remaining > 0, S["clip_delay"], self.engine.max_level())
         if remaining <= 0:
+            # you may be half-way through saying "don't clip": the speech model needs up to a second to be sure
+            due = self.pending.setdefault("due", now)
+            if self.voice.hearing_cancel() and now - due < CANCEL_WAIT:
+                return
             self.clip()
 
     def clip(self):
@@ -815,8 +855,10 @@ class Controller(QObject):
             return
         self.pending = None
         self.last_prompt = time.time()
-        self.moment = None
         log.info('clip cancelled by voice ("%s")', text)
+        if self.moment is not None and not self.toast_is_test:
+            self.record("cancelled")           # in History, so a cancel you didn't ask for can be spotted
+        self.moment = None
         self.toast.set_info("cancel", "Cancelled", f'You said “{text}”')
 
     def on_not_funny(self):
@@ -969,6 +1011,7 @@ class Controller(QObject):
 
     def quit(self):
         self.pads.set_active(False)
+        self.discord.stop()
         self.engine.stop_all()
         config.save()
         try:
