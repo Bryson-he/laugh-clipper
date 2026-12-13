@@ -272,6 +272,15 @@ class Controller(QObject):
             people[user_id] = name
         self.set("discord_muted", people)
 
+    def discord_sound(self, user_id, name, sound, on):
+        """Switch one sound from one person off (or back on). Someone with nothing off isn't kept."""
+        people = {k: dict(v) for k, v in S["discord_sounds_off"].items()}
+        off = set(people.get(user_id, {}).get("off", [])) - {sound} | (set() if on else {sound})
+        people.pop(user_id, None)
+        if off:
+            people[user_id] = {"name": name, "off": [k for k in SOUNDS if k in off]}
+        self.set("discord_sounds_off", people)
+
     # ----- keeping itself working -----
     def check_health(self):
         """Every 5 s: restart audio sources that have hung, notice ones that stay broken, and put the hotkeys
@@ -600,7 +609,7 @@ class Controller(QObject):
                        "peak": self.engine.sound.get(key, (None, 0.0))[1],
                        "began": now - S["min_laugh"]}      # it had been going this long before it triggered
         if S["discord_on"] and key == discord.source_key() and self.discord.status == "connected":
-            self.moment["who"] = self.discord.names(window=S["min_laugh"] + 1)     # who was talking, for History
+            self.moment["who"] = self.discord.names(window=S["min_laugh"] + 1, sound=sound)     # who was talking, for History
         if not self.check_medal():
             log.info("not clipping: Medal isn't running")
             self.show_toast("nomedal", label, sound, title=title)

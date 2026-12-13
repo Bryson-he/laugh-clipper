@@ -2,8 +2,9 @@
 
 Voice chat reaches us as one mixed stream, so the audio can't say whose laugh it was. Discord can: its desktop
 app answers on a local pipe (its "RPC" interface) and reports who starts and stops speaking in the channel
-you're in. `Discord.only_muted()` is what the audio thread asks: "was everyone who made a sound just now someone
-I've switched off?"
+you're in. `Discord.left_out(sound)` is what the audio thread asks: "was everyone who made a sound just now someone
+this sound doesn't count from?" Each person has a switch for everything (`discord_muted`) and one per sound
+(`discord_sounds_off`); both are kept by user id, so they're remembered from one call to the next.
 
 Discord only lets an application use this for its own developer and the testers they add, so each person makes
 a (free) application of their own in the Developer Portal and pastes its Client ID and Client Secret here. The
@@ -153,6 +154,22 @@ def source_key():
     return ("out", outs[0]) if len(outs) == 1 else None
 
 
+def sounds_off(uid):
+    """The sounds that don't count from this person (everything else of theirs does)."""
+    return (S["discord_sounds_off"].get(uid) or {}).get("off") or []
+
+
+def counts(uid, sound):
+    """Does this sound count when it comes from this person?"""
+    return uid not in S["discord_muted"] and sound not in sounds_off(uid)
+
+
+def saved_name(uid):
+    """The name kept for someone with settings of their own, for when they aren't in the call."""
+    return (S["discord_muted"].get(uid) or (S["discord_sounds_off"].get(uid) or {}).get("name")
+            or S["discord_known"].get(uid) or "")
+
+
 def load_secret(key):
     return winutil.unprotect(S[key]) if S[key] else ""
 
@@ -188,21 +205,26 @@ class Discord(QObject):
         ids.discard(self.me)
         return ids
 
-    def only_muted(self, window=SPOKE_WINDOW, now=None):
-        """The names of the people talking just now when every one of them is switched off, else "". With
-        nobody talking (or no connection) it's "": when in doubt, the laugh counts."""
-        if self.status != "connected" or not S["discord_muted"]:
+    def left_out(self, sound, window=SPOKE_WINDOW, now=None):
+        """The names of the people talking just now when this sound doesn't count from any of them (they're
+        switched off, or that one sound is), else "". With nobody talking (or no connection) it's "": when in
+        doubt, it counts. sound None asks about people switched off altogether."""
+        if self.status != "connected" or not (S["discord_muted"] or S["discord_sounds_off"]):
             return ""
         ids = self.talkers(window, now)
-        if not ids or any(u not in S["discord_muted"] for u in ids):
+        if not ids or any(counts(u, sound) for u in ids):
             return ""
-        names = ", ".join(sorted(self.people.get(u) or S["discord_muted"].get(u) or "someone" for u in ids))
+        names = ", ".join(sorted(self.people.get(u) or saved_name(u) or "someone" for u in ids))
         self.ignored = (now or time.time(), names)
         return names
 
-    def names(self, window=SPOKE_WINDOW, now=None):
+    def only_muted(self, window=SPOKE_WINDOW, now=None):
+        """The names of the people talking just now when every one of them is switched off, else ""."""
+        return self.left_out(None, window, now)
+
+    def names(self, window=SPOKE_WINDOW, now=None, sound=None):
         """Who was talking just now and counts ("Sam", "Sam + Alex"), for the clip history."""
-        ids = [u for u in self.talkers(window, now) if u not in S["discord_muted"]]
+        ids = [u for u in self.talkers(window, now) if counts(u, sound)]
         return " + ".join(sorted(self.people.get(u, "") for u in ids if self.people.get(u)))
 
     # ----- run by the app -----
@@ -467,14 +489,19 @@ class Discord(QObject):
         for uid in S["discord_muted"]:
             if uid in self.people:
                 S["discord_muted"][uid] = self.people[uid]
+        for uid, entry in S["discord_sounds_off"].items():
+            if uid in self.people:
+                entry["name"] = self.people[uid]
 
 
 def roster(discord):
     """The people to list on the Audio page: [(user id, name, in the call)], the call first, then anyone
-    switched off, then others from past calls."""
+    with settings of their own (switched off, or some of their sounds are), then others from past calls."""
     here = [(u, n, True) for u, n in discord.people.items() if u != discord.me]
     seen = {u for u, _, _ in here}
-    muted = [(u, n, False) for u, n in S["discord_muted"].items() if u not in seen]
+    muted = [(u, saved_name(u) or "Someone", False) for u in list(S["discord_muted"]) + list(S["discord_sounds_off"])
+             if u not in seen]
+    muted = list(dict.fromkeys(muted))
     seen |= {u for u, _, _ in muted}
     past = [(u, n, False) for u, n in reversed(list(S["discord_known"].items())) if u not in seen]
     return sorted(here, key=lambda p: p[1].lower()) + sorted(muted, key=lambda p: p[1].lower()) + past[:8]

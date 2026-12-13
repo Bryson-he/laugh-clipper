@@ -634,8 +634,11 @@ class SettingsWindow(QWidget):
         self.discord_popup = PopupButton()
         self.discord_popup.activated.connect(self.discord_source_chosen)
         self.discord_source_row = g.add(Row("Discord plays on", None, self.discord_popup))
-        self.people_group = p.section("People")
+        self.people_group = p.section("People", footer="The switch is for everything from that person. The "
+                                                       "sounds beside it can be turned off one at a time, and "
+                                                       "each person's choices are remembered for the next call.")
         self.people_rows = {}
+        self.people_chips = {}
         self.people_shown = None
         self.discord_setup = None
         self.update_discord()
@@ -673,16 +676,32 @@ class SettingsWindow(QWidget):
         self.discord_source_row.set_sub(None if auto or not on else
                                         "Choose the output your Discord voice chat plays on.")
         people = discord.roster(d) if on else []
-        shown = [(u, n) for u, n, _ in people]
+        # a chip per sound only when there's more than one to choose between
+        kinds = [k for k in SOUNDS if k in S["triggers"]]
+        kinds = kinds if len(kinds) > 1 else []
+        shown = ([(u, n) for u, n, _ in people], kinds)
         if shown != self.people_shown:
             self.people_shown = shown
             self.people_group.clear()
             self.people_rows = {}
+            self.people_chips = {}
             for uid, name, _ in people:
                 sw = Switch(uid not in S["discord_muted"])
-                sw.setAccessibleName(f"Count {name}'s laughs")
+                sw.setAccessibleName(f"Count sounds from {name}")
                 sw.toggled.connect(lambda v, uid=uid, name=name: self.ctrl.discord_mute(uid, name, not v))
-                self.people_rows[uid] = (self.people_group.add(Row(name, "", sw)), sw)
+                chips = QWidget()
+                cl = QHBoxLayout(chips)
+                cl.setContentsMargins(0, 0, 0, 0)
+                cl.setSpacing(6)
+                self.people_chips[uid] = {}
+                for k in kinds:
+                    chip = Chip(SOUNDS[k][0], k not in discord.sounds_off(uid), chips)
+                    chip.setAccessibleName(f"Count {SOUNDS[k][0].lower()} from {name}")
+                    chip.toggled.connect(lambda on, uid=uid, name=name, k=k:
+                                         self.ctrl.discord_sound(uid, name, k, on))
+                    cl.addWidget(chip)
+                    self.people_chips[uid][k] = chip
+                self.people_rows[uid] = (self.people_group.add(Row(name, "", chips, sw)), sw)
             if not people:
                 self.people_group.add(Row("Nobody yet" if on else "Off",
                                           "People show up here when you're in a voice channel with them."
@@ -692,16 +711,23 @@ class SettingsWindow(QWidget):
                 self.tab_only()
         for uid, (row, sw) in self.people_rows.items():
             sw.set_silent(uid not in S["discord_muted"])
+            for k, chip in self.people_chips.get(uid, {}).items():
+                chip.set_silent(k not in discord.sounds_off(uid))
+                chip.setEnabled(uid not in S["discord_muted"])
         self.update_people()
 
     def update_people(self):
         """Who is talking right now (refreshed with the meters)."""
         d = self.ctrl.discord
         for uid, (row, _) in self.people_rows.items():
-            off = uid in S["discord_muted"]
             where = ("Talking" if uid in d.speaking else "In your voice channel") if uid in d.people else \
                 "Not in your voice channel"
-            row.set_sub(f"{where}  ·  laughs don't count" if off else where)
+            some = [SOUNDS[k][0].lower() for k in discord.sounds_off(uid) if k in S["triggers"]]
+            if uid in S["discord_muted"]:
+                where += "  ·  switched off"
+            elif some:
+                where += "  ·  not counting " + ", ".join(some)
+            row.set_sub(where)
 
     def page_notification(self):
         p = Page("Notification")
@@ -1490,7 +1516,8 @@ class SettingsWindow(QWidget):
             self.update_voice_row()
         if key == "pad_button":
             self.update_pad_rows()
-        if key in ("discord", "discord_on", "discord_muted", "discord_source", "outputs"):
+        if key in ("discord", "discord_on", "discord_muted", "discord_sounds_off", "discord_source", "outputs",
+                   "triggers"):
             self.update_discord()
         if key in ("min_laugh", "pause_tolerance", "cooldown"):
             self.update_timing_row()

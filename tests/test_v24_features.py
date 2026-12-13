@@ -341,29 +341,89 @@ class FakeDiscord:
     def __init__(self, who):
         self.who = who
 
-    def only_muted(self, now=None):
-        return self.who
+    def left_out(self, sound, now=None):
+        return self.who if self.sounds is None or sound in self.sounds else ""
+
+    sounds = None
 
 
 def test_engine_leaves_out_a_muted_persons_laugh():
-    S.update(discord_on=True, outputs=[VOICE[1], GAME[1]])
+    S.update(discord_on=True, outputs=[VOICE[1], GAME[1]], triggers=["laughter"], threshold=0.3, sound_levels={})
+    scores = dict.fromkeys(engine.SOUNDS, 0.0) | {"laughter": 0.6}
     eng = engine.Engine()
     eng.discord = FakeDiscord("Sam")
-    assert eng.without_muted(VOICE, "laughter", 2.0) == 0.0
+    assert eng.counted(VOICE, scores) == ("laughter", 0.6, 0.0)
     assert eng.left_out[VOICE][1] == "Sam"
-    assert eng.without_muted(GAME, "laughter", 2.0) == 2.0             # the game isn't Discord
-    assert eng.without_muted(("mic", ""), "laughter", 2.0) == 2.0
+    assert eng.counted(GAME, scores)[2] == 2.0                         # the game isn't Discord
+    assert eng.counted(("mic", ""), scores)[2] == 2.0
     eng.discord = FakeDiscord("")
-    assert eng.without_muted(VOICE, "laughter", 2.0) == 2.0            # someone who counts was talking
+    assert eng.counted(VOICE, scores)[2] == 2.0                        # someone who counts was talking
     eng.discord = FakeDiscord("Sam")
     S["discord_on"] = False
-    assert eng.without_muted(VOICE, "laughter", 2.0) == 2.0
+    assert eng.counted(VOICE, scores)[2] == 2.0
+
+
+def test_engine_moves_on_to_a_sound_that_does_count():
+    S.update(discord_on=True, outputs=[VOICE[1]], triggers=["laughter", "screaming"], threshold=0.3,
+             sound_levels={})
+    eng = engine.Engine()
+    eng.discord = FakeDiscord("Sam")
+    eng.discord.sounds = {"laughter"}                                  # Sam's laughter is off, his screams aren't
+    scores = dict.fromkeys(engine.SOUNDS, 0.0) | {"laughter": 0.6, "screaming": 0.45}
+    assert eng.counted(VOICE, scores) == ("screaming", 0.45, 1.5)
+    assert eng.counted(VOICE, scores | {"screaming": 0.0}) == ("screaming", 0.0, 0.0)
+    eng.discord.sounds = {"laughter", "screaming"}
+    assert eng.counted(VOICE, scores) == ("laughter", 0.6, 0.0)
+
+
+def test_one_sound_off_for_one_person(connected):
+    d, fake = connected
+    S["discord_sounds_off"] = {"2": {"name": "Sam", "off": ["laughter"]}}
+    fake.push("SPEAKING_START", {"user_id": "2"})
+    assert until(lambda: "2" in d.speaking)
+    assert d.left_out("laughter") == "Sam" and d.left_out("screaming") == ""
+    assert d.only_muted() == "" and d.names(sound="laughter") == "" and d.names(sound="screaming") == "Sam"
+    fake.push("SPEAKING_START", {"user_id": "3"})
+    assert until(lambda: "3" in d.speaking)
+    assert d.left_out("laughter") == ""                     # Alex is laughing too
+    S["discord_muted"] = {"3": "Lexi"}
+    assert d.left_out("laughter") == "Lexi, Sam" and d.left_out("screaming") == ""
+
+
+def test_peoples_settings_are_remembered(connected, ctrl):
+    d, fake = connected
+    ctrl.discord_sound("2", "Sam", "cheering", False)
+    ctrl.discord_sound("2", "Sam", "laughter", False)
+    ctrl.discord_mute("3", "Lexi", True)
+    assert S["discord_sounds_off"] == {"2": {"name": "Sam", "off": ["laughter", "cheering"]}}
+    fake.channel = None                                     # you leave the call…
+    fake.push("VOICE_CHANNEL_SELECT", {"channel_id": None})
+    assert until(lambda: d.channel is None)
+    assert [(u, n) for u, n, _ in discord.roster(d)][:2] == [("3", "Lexi"), ("2", "Sam")]
+    config.save()
+    S["discord_sounds_off"], S["discord_muted"], S["discord_known"] = {}, {}, {}
+    assert config.load()                                    # …and start the app again another day
+    assert S["discord_sounds_off"] == {"2": {"name": "Sam", "off": ["laughter", "cheering"]}}
+    assert S["discord_muted"] == {"3": "Lexi"}
+    fake.channel = {"id": "500", "name": "General", "voice_states": [person("1", "Me"), person("2", "Sammy")]}
+    fake.push("VOICE_CHANNEL_SELECT", {"channel_id": "500"})
+    assert until(lambda: d.people.get("2") == "Sammy")
+    fake.push("SPEAKING_START", {"user_id": "2"})
+    assert until(lambda: "2" in d.speaking)
+    assert d.left_out("laughter") == "Sammy"                # same person, new name: still off
+    assert S["discord_sounds_off"]["2"]["name"] == "Sammy"
+    ctrl.discord_sound("2", "Sammy", "laughter", True)
+    ctrl.discord_sound("2", "Sammy", "cheering", True)
+    assert S["discord_sounds_off"] == {}
 
 
 def test_discord_settings_are_cleaned_up():
-    config.SETTINGS_PATH.write_text(json.dumps({"discord_muted": {"22": "Sam", "x": "?"}, "discord_known": [1],
-                                                "discord_secret": 5, "discord_on": True}), encoding="utf-8")
+    config.SETTINGS_PATH.write_text(json.dumps({
+        "discord_muted": {"22": "Sam", "x": "?"}, "discord_known": [1], "discord_secret": 5, "discord_on": True,
+        "discord_sounds_off": {"22": {"name": "Sam", "off": ["gasp", "nope", "laughter"]}, "23": {"off": []},
+                               "24": "laughter", "x": {"off": ["gasp"]}}}), encoding="utf-8")
     assert config.load()
+    assert S["discord_sounds_off"] == {"22": {"name": "Sam", "off": ["laughter", "gasp"]}}
     assert S["discord_muted"] == {"22": "Sam"} and S["discord_known"] == {} and S["discord_secret"] == ""
 
 
@@ -391,10 +451,32 @@ def test_people_switches_on_the_audio_page(ctrl, qapp):
     assert S["discord_muted"] == {"7": "Old Mate", "2": "Sam"}
     d.speaking = {"2"}
     w.update_people()
-    assert row.sub.text() == "Talking  ·  laughs don't count"
-    assert w.people_rows["7"][0].sub.text() == "Not in your voice channel  ·  laughs don't count"
+    assert row.sub.text() == "Talking  ·  switched off"
+    assert w.people_rows["7"][0].sub.text() == "Not in your voice channel  ·  switched off"
     w.people_rows["7"][1].click()
     assert S["discord_muted"] == {"2": "Sam"}
+    d.status = "off"
+
+
+def test_sound_chips_for_each_person(ctrl, qapp):
+    from laughclipper.settings_window import SettingsWindow
+    S.update(discord_on=True, outputs=[VOICE[1]], triggers=["laughter"])
+    d = ctrl.discord
+    d.status, d.me, d.people = "connected", "1", {"1": "Me", "2": "Sam", "3": "Lexi"}
+    w = SettingsWindow(ctrl)
+    assert w.people_chips["2"] == {}                        # one sound: the switch already says it all
+    ctrl.set("triggers", ["laughter", "screaming"])
+    chips = w.people_chips["2"]
+    assert list(chips) == ["laughter", "screaming"] and all(c.isChecked() for c in chips.values())
+    chips["laughter"].click()
+    assert S["discord_sounds_off"] == {"2": {"name": "Sam", "off": ["laughter"]}}
+    assert w.people_rows["2"][0].sub.text() == "In your voice channel  ·  not counting laughter"
+    assert w.people_chips["3"]["laughter"].isChecked()      # only Sam
+    w.people_rows["2"][1].click()                           # everything off: the chips keep their choice
+    assert not chips["screaming"].isEnabled() and not chips["laughter"].isChecked()
+    w.people_rows["2"][1].click()
+    chips["laughter"].click()
+    assert S["discord_sounds_off"] == {} and chips["laughter"].isEnabled()
     d.status = "off"
 
 

@@ -114,7 +114,8 @@ triggers sooner and at a lower level than a laugh on its own. A whole lobby losi
 
 Got a friend who laughs at everything? Connect Laugh Clipper to the Discord app (**Audio → Discord → Set Up…**) and
 everyone in your voice channel gets a switch. Turn someone off and their laughs stop triggering clips, unless
-someone you've left on is laughing too. History also shows who was talking for each voice chat clip.
+someone you've left on is laughing too. You can also turn off single sounds for a person (their shouting,
+say, but not their laughter), and each person's choices are remembered for the next call. History also shows who was talking for each voice chat clip.
 
 Discord only shares who's talking with an application you own, so setup has you create a free one in Discord's
 Developer Portal and paste in its ID and secret. It takes a couple of minutes, your sign-in is stored encrypted on

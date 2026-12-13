@@ -76,6 +76,7 @@ DEFAULTS = {
     "discord_token": "",       # the sign-in Discord gave us, encrypted the same way
     "discord_source": "",      # the output Discord plays on; "" = work it out (discord.source_key)
     "discord_muted": {},       # user id -> name: people whose laughs don't count
+    "discord_sounds_off": {},  # user id -> {"name", "off": [sound keys]}: single sounds that don't count from someone
     "discord_known": {},       # user id -> name: people from recent calls, so they can be switched off any time
     # app
     "setup_done": False,       # the first-run setup guide has been seen
@@ -157,6 +158,14 @@ def load():
         for key in ("discord_muted", "discord_known"):
             people = S[key] if isinstance(S[key], dict) else {}
             S[key] = {str(k): str(v) for k, v in people.items() if str(k).isdigit()}
+        from .engine import SOUNDS
+        people = S["discord_sounds_off"] if isinstance(S["discord_sounds_off"], dict) else {}
+        S["discord_sounds_off"] = {}
+        for uid, entry in people.items():
+            off = entry.get("off") if isinstance(entry, dict) else None
+            off = [k for k in SOUNDS if k in off] if isinstance(off, list) else []
+            if str(uid).isdigit() and off:
+                S["discord_sounds_off"][str(uid)] = {"name": str(entry.get("name") or ""), "off": off}
         if S["pad_mode"] not in ("popup", "always"):
             S["pad_mode"] = DEFAULTS["pad_mode"]
         if path != SETTINGS_PATH:

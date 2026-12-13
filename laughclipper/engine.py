@@ -388,22 +388,30 @@ class Engine(QObject):
         vals = [v for k, v in list(self.levels.items()) if k in self.threads and isinstance(v, float)]
         return max(vals, default=0.0)
 
-    def without_muted(self, key, sound, strength, now=None):
-        """Voice chat is one mixed stream, so a laugh there could be anyone's. If Discord says the only people
-        making a sound were ones you've switched off, it doesn't count (strength 0)."""
-        if strength < KEEP_RATIO or self.discord is None or not S["discord_on"]:
-            return strength
+    def counted(self, key, scores, now=None):
+        """judge(), minus what doesn't count because of who was talking. Voice chat is one mixed stream, so a
+        sound there could be anyone's: if Discord says the only people making a sound were ones that sound is
+        switched off for, it's dropped and the next sound gets its turn (someone with laughter off can still
+        set off screaming). Returns (sound, score, strength) like judge(); strength 0 when nothing is left."""
+        source = source_id(key)
+        best = judge(scores, source)
+        if best[2] < KEEP_RATIO or self.discord is None or not S["discord_on"]:
+            return best
         from . import discord
         if discord.source_key() != key:
-            return strength
-        who = self.discord.only_muted(now=now)
-        if not who:
-            return strength
-        now = now or time.time()
-        if strength >= 1 and now - self.left_out.get(key, (0.0, ""))[0] > 5:
-            log.info("[%s] %s left out: only %s was talking", short_name(key[1]), sound, who)
-        self.left_out[key] = (now, who)
-        return 0.0
+            return best
+        first, scores = best, dict(scores)
+        while best[0] is not None and best[2] >= KEEP_RATIO:
+            who = self.discord.left_out(best[0], now=now)
+            if not who:
+                return best
+            when = now or time.time()
+            if best[2] >= 1 and when - self.left_out.get(key, (0.0, ""))[0] > 5:
+                log.info("[%s] %s left out: only %s was talking", short_name(key[1]), best[0], who)
+            self.left_out[key] = (when, who)
+            scores.pop(best[0])
+            best = judge(scores, source)
+        return best if best[0] is not None else (first[0], first[1], 0.0)
 
     # ----- worker -----
     def _listen(self, key, stop):
@@ -457,7 +465,6 @@ class Engine(QObject):
             trigger = TriggerWindow()
             group = TriggerWindow()        # the same, with the lower group-laugh bar
             near_logged = 0.0
-            source = source_id(key)
             try:
                 with dev.recorder(samplerate=SR) as rec:
                     while not stop.is_set():
@@ -501,8 +508,7 @@ class Engine(QObject):
                         scores, top = classify(classifier, window)
                         if stop.is_set():
                             break
-                        sound, score, strength = judge(scores, source)
-                        strength = self.without_muted(key, sound, strength)
+                        sound, score, strength = self.counted(key, scores)
                         self.levels[key] = strength * S["threshold"]    # meters show every sound against one tick
                         self.sound[key] = (sound, score)
                         self.scores[key] = scores
